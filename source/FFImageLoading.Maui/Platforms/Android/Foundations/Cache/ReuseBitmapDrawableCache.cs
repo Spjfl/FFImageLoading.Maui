@@ -190,16 +190,17 @@ namespace FFImageLoading.Cache
             if (causedByEviction)
             {
                 _currentEvictedByteCount += byteCount;
-                // Kick the gc if we've accrued more than our desired threshold.
+                // QUODIX FORK: removed forced GC.Collect() + JavaSystem.Gc() here.
+                // This method is called from inside lock(_monitor) blocks (e.g. ProcessRemoval, GetReusableBitmapDrawable).
+                // Forcing a full GC on the UI thread WHILE HOLDING the cache lock caused FinalizerWatchdog timeouts:
+                // FinalizerDaemon would be blocked on the same _monitor (via SelfDisposingBitmapDrawable.NoLongerDisplayed
+                // → OnEntryNoLongerDisplayed → lock(_monitor)) for the full duration of the GC. On long-uptime devices
+                // this routinely exceeded the 10s FinalizerWatchdog limit and Android killed the process.
+                // The natural GC schedule is sufficient; the explicit invocation was an anti-pattern and the load-bearing
+                // bug for the FFBitmapDrawable.finalize() crash class observed in production.
                 if (_currentEvictedByteCount > _gcThreshold)
                 {
                     _currentEvictedByteCount = 0;
-
-                    if (_verboseLogging)
-                        _log.Debug("[MEMORY_CACHE] Invoking GC.Collect");
-
-                    GC.Collect();
-                    Java.Lang.JavaSystem.Gc();
                 }
             }
         }
@@ -208,10 +209,12 @@ namespace FFImageLoading.Cache
         {
             ProcessRemoval(e.Value, e.Evicted);
 
-			if (e.Value is ISelfDisposingAnimatedBitmapDrawable)
-				Java.Lang.JavaSystem.Gc();
+            // QUODIX FORK: removed forced Java.Lang.JavaSystem.Gc() for animated drawables.
+            // Same rationale as in UpdateByteUsage — this fires from the reuse pool's EntryRemoved
+            // event handler, which can be invoked during cache operations holding the cache _monitor.
+            // The natural GC schedule is sufficient.
 
-			if (_verboseLogging && e.Evicted)
+            if (_verboseLogging && e.Evicted)
                 _log?.Debug("[MEMORY_CACHE] Evicted image from reuse pool " + e.Key);
         }
 
