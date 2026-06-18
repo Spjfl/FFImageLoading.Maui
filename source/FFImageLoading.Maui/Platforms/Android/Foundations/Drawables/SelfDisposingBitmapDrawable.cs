@@ -270,7 +270,20 @@ namespace FFImageLoading.Drawables
         protected override void JavaFinalize()
         {
             base.JavaFinalize();
-            SetNoLongerDisplayed();
+            // QUODIX FORK: removed SetNoLongerDisplayed() call from the finalizer path.
+            //
+            // The original call raised the NoLongerDisplayed event, which ReuseBitmapDrawableCache
+            // handles by taking its own _monitor (OnEntryNoLongerDisplayed → DemoteDisplayedEntryToReusePool).
+            // If the UI thread is concurrently holding that lock for a long-running cache op, the
+            // FinalizerDaemon thread blocks here. After 10s, Android's FinalizerWatchdogDaemon kills the
+            // process — observed in production on devices with multi-day uptime.
+            //
+            // The call is also redundant from a correctness standpoint: ByteBoundStrongLruCache holds
+            // STRONG references to entries. If this drawable is being finalized, no live reference to it
+            // exists anywhere — including the cache. The NoLongerDisplayed event therefore has no
+            // legitimate cleanup to perform. The explicit Dispose(bool) path still calls
+            // SetNoLongerDisplayed (see below), which IS reached deterministically when callers
+            // explicitly dispose, so legitimate cleanup is preserved.
         }
 
         // TODO Measure if it's necessary
